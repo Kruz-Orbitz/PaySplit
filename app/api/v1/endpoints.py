@@ -29,7 +29,7 @@ from app.services.split_engine import balance as ledger_balance, get_or_create_a
 from app.services.transaction_service import record_salary_credit
 from app.services.paystack_service import settle_payout
 from app.tasks.scheduler import run_salary_cycle, dispatch_beneficiary_payouts
-from app.integrations import dojah, paystack, hepaid
+from app.integrations import dojah, paystack, hepaid, ninja
 
 router = APIRouter()
 bearer = HTTPBearer(auto_error=False)
@@ -711,17 +711,35 @@ async def paystack_webhook(request: Request, paystack_signature: str = Header(de
 
 @router.post("/kyc/session")
 def create_kyc_session(country: str = "NG", db: Session = Depends(get_db), user: dict = Depends(current_user)):
-    if not settings.DOJAH_WIDGET_ID: raise HTTPException(503, "Configure a Dojah EasyOnboard widget with BVN/NIN and liveness, then set DOJAH_WIDGET_ID")
     country = country.upper()
-    if country not in {"NG", "GH", "KE", "UG", "ZA", "ZW", "GB", "CA"}:
-        raise HTTPException(422, "Country is not enabled in this Dojah KYC flow")
+    provider = "ninja" if settings.NINJA_API_KEY or settings.NINJA_FLOW_ID else "dojah"
+    if provider == "ninja":
+        if country != "NG":
+            raise HTTPException(422, "Ninja hosted KYC currently supports Nigerian identity verification only")
+        if not settings.NINJA_API_KEY or not settings.NINJA_FLOW_ID:
+            raise HTTPException(503, "Configure NINJA_API_KEY and NINJA_FLOW_ID in the service environment")
+    else:
+        if not settings.DOJAH_WIDGET_ID:
+            raise HTTPException(503, "Configure a Dojah EasyOnboard widget, or configure a Ninja sandbox API key and flow ID")
+        if country not in {"NG", "GH", "KE", "UG", "ZA", "ZW", "GB", "CA"}:
+            raise HTTPException(422, "Country is not enabled in this Dojah KYC flow")
     profile = db.query(KYCProfile).filter(KYCProfile.user_id == user["id"]).first()
     reference = f"PS-{uuid4().hex}"
     if not profile:
-        profile = KYCProfile(user_id=user["id"], country=country, provider="dojah", status="pending", provider_reference=reference)
+        profile = KYCProfile(user_id=user["id"], country=country, provider=provider, status="pending", provider_reference=reference)
         db.add(profile)
     else:
-        profile.status = "pending"; profile.provider_reference = reference; profile.country = country
+        profile.status = "pending"; profile.provider_reference = reference; profile.country = country; profile.provider = provider
+    if provider == "ninja":
+        if not user.get("email"):
+            raise HTTPException(422, "A verified account email is required to create a hosted KYC link")
+        try:
+            verification_url = ninja.create_verification_link(reference=reference, email=user["email"])
+        except ninja.NinjaError as exc:
+            raise HTTPException(502, str(exc)) from exc
+        db.commit()
+        return {"provider": "ninja", "reference_id": reference, "verification_url": verification_url,
+                "note": "Open this one-time hosted link to complete sandbox identity verification."}
     db.commit()
     return {"widget_id": settings.DOJAH_WIDGET_ID, "reference_id": reference, "provider": "dojah", "note": "Launch the configured EasyOnboard widget and pass this reference_id as the flow reference/metadata. Do not send NIN/BVN through this API."}
 
@@ -762,6 +780,49 @@ async def dojah_webhook(request: Request, x_dojah_signature: str = Header(defaul
     profile.tier = 1 if passed else 0
     profile.verified_at = datetime.now(timezone.utc) if passed else None
     ev.status = "processed"; db.commit()
+    return {"ok": True, "status": profile.status}
+
+
+@router.post("/webhooks/ninja")
+async def ninja_webhook(request: Request, x_ninja_signature: str = Header(default=""), db: Session = Depends(get_db)):
+    raw = await request.body()
+    if not settings.NINJA_WEBHOOK_SECRET:
+        raise HTTPException(503, "Ninja hosted KYC webhook secret is not configured")
+    if not ninja.verify_webhook(raw, x_ninja_signature):
+        raise HTTPException(401, "Invalid Ninja webhook signature")
+    try:
+        payload = json.loads(raw)
+    except Exception as exc:
+        raise HTTPException(400, "Invalid JSON payload") from exc
+    if payload.get("event") != "verification.completed":
+        return {"ok": True, "status": "ignored"}
+    data = payload.get("data") or {}
+    reference = data.get("customer_ref")
+    event_id = str(payload.get("event_id") or hashlib.sha256(raw).hexdigest())
+    if not reference:
+        raise HTTPException(422, "data.customer_ref is required")
+    existing = db.query(WebhookEvent).filter(WebhookEvent.provider == "ninja", WebhookEvent.event_id == event_id).first()
+    if existing:
+        return {"ok": True, "duplicate": True}
+    event = WebhookEvent(provider="ninja", event_id=event_id,
+                         payload_hash=hashlib.sha256(raw).hexdigest(), status="received")
+    db.add(event)
+    profile = db.query(KYCProfile).filter(
+        KYCProfile.provider == "ninja", KYCProfile.provider_reference == reference
+    ).with_for_update().first()
+    if not profile:
+        event.status = "unmatched"
+        db.commit()
+        return {"ok": True, "status": "unmatched"}
+    outcome = str(data.get("outcome", "")).lower()
+    status = str(data.get("status", "")).lower()
+    id_type = str(data.get("id_type", "")).lower()
+    passed = status == "completed" and outcome == "verified" and id_type in {"nin", "bvn"}
+    profile.status = "verified" if passed else ("review" if outcome == "review" else "failed")
+    profile.tier = 1 if passed else 0
+    profile.verified_at = datetime.now(timezone.utc) if passed else None
+    event.status = "processed"
+    db.commit()
     return {"ok": True, "status": profile.status}
 
 

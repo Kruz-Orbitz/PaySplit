@@ -18,6 +18,11 @@ class Settings(BaseSettings):
     DOJAH_WIDGET_ID: str = ""
     DOJAH_BASE_URL: str = "https://sandbox.dojah.io"
 
+    NINJA_API_KEY: str = ""
+    NINJA_FLOW_ID: str = ""
+    NINJA_WEBHOOK_SECRET: str = ""
+    NINJA_BASE_URL: str = "https://api.sandbox.ninja.boucloud.io"
+
     HEPAID_SECRET_KEY: str = ""
     HEPAID_BASE_URL: str = "https://hepaid-be-dev-14573850302.europe-west1.run.app/v1"
     HEPAID_CALLBACK_URL: str = ""

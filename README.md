@@ -14,7 +14,7 @@ Supabase Auth handles registration, login, access-token checks, and password-res
 ## Demo flow
 
 1. Register and log in at `/api/v1/auth/register` and `/api/v1/auth/login`.
-2. Complete the configured Dojah EasyOnboard BVN/NIN and liveness flow.
+2. Complete the configured Dojah EasyOnboard BVN/NIN and liveness flow, or use Ninja's self-serve sandbox flow for Nigeria.
 3. Create a Paystack test collection account with `/api/v1/collection-account`. This request needs name, phone, BVN, the user's account number and bank code, and explicit consent. These identity/bank fields are sent to Paystack over HTTPS for account validation and are not stored by PaySplit.
 4. Wait for Paystack assignment webhooks, then get the assigned account from `GET /api/v1/collection-account`. Send a sandbox bank transfer to the displayed test DVA using Paystack's demo bank app.
 5. Add savings wallets, beneficiaries, and fixed or percentage split rules. Preview with `/api/v1/splits/preview?salary_amount=600000`.
@@ -47,7 +47,9 @@ The ledger checks that total outgoing beneficiary transfers do not exceed provid
 
 ### Dojah
 
-Configure an EasyOnboard widget with BVN or NIN and liveness, set `DOJAH_WIDGET_ID`, and subscribe `/api/v1/webhooks/dojah` to the `kyc_widget` webhook. Store its subscription secret in `DOJAH_WEBHOOK_SECRET`. Start a session with `/api/v1/kyc/session?country=NG`; pass the returned reference to the widget. Dojah's webhook handler validates the raw-body `x-dojah-signature` and only marks KYC verified when the flow is completed, the overall result and government-data step pass, a BVN/NIN type is reported, and liveness passes. It stores the provider reference and status, not submitted NIN/BVN or the raw webhook body. The session route supports selected additional Dojah regions, but Paystack collection accounts are Nigeria-only. See the [Dojah API index](https://docs.dojah.io/llms.txt) and [webhook security guide](https://docs.dojah.io/api-reference/core-concepts/webhooks-signatures.md).
+For Dojah, configure an EasyOnboard widget with BVN or NIN and liveness, set `DOJAH_WIDGET_ID`, subscribe `/api/v1/webhooks/dojah` to its webhook, and store the subscription secret in `DOJAH_WEBHOOK_SECRET`.
+
+For a self-serve Nigeria sandbox, create a Ninja account, use its Sandbox mode to create a hosted KYC flow configured for NIN or BVN, and set `NINJA_API_KEY`, `NINJA_FLOW_ID` (`vf_…`), and the flow's signing secret as `NINJA_WEBHOOK_SECRET`. Set the flow webhook URL to `https://<your-api-host>/api/v1/webhooks/ninja`. Ninja settings take precedence over Dojah. `POST /api/v1/kyc/session?country=NG` returns a one-time `verification_url`; the signed webhook marks the profile verified only for a completed `verified` outcome with a Nigerian NIN/BVN type. The service stores only the provider reference and outcome, not the ID number or raw webhook body. Ninja sandbox keys, hosted links, and test lookups are documented at [Ninja API docs](https://www.ninja.ng/docs/); sandbox verification links do not require business approval.
 
 The MVP beneficiary limits are hard-coded at NGN 50,000 for tier 1 and NGN 200,000 for tier 2. These are demo values, not regulatory limits; tier 2 assignment is not yet exposed as an admin workflow.
 
@@ -66,7 +68,7 @@ OpenAPI is generated at `/openapi.json` and `/docs`. Pay-cycle execution is even
 - **FastAPI** provides validated REST routes and OpenAPI for client teams.
 - **Supabase Auth** provides identity and sessions; privileged keys stay server-side.
 - **PostgreSQL + SQLAlchemy** provide relational state, uniqueness constraints, and a double-entry audit ledger.
-- **Dojah EasyOnboard** provides hosted Nigerian BVN/NIN and liveness verification with signed result webhooks.
+- **Dojah EasyOnboard** provides hosted Nigerian BVN/NIN and liveness verification with signed result webhooks. **Ninja** is supported as a self-serve sandbox option for hosted Nigerian KYC links and signed results.
 - **Paystack test mode** provides test dedicated virtual accounts, inbound transfer events, transaction verification, and test transfers from the Paystack balance.
 - **Provider-confirmed salary events** trigger the split engine automatically. The event and cycle key are stored in PostgreSQL so webhook retries do not run a cycle twice; in-process timer scheduling is avoided on sleeping or restarted web instances.
 
