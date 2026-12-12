@@ -71,3 +71,5 @@ OpenAPI is generated at `/openapi.json` and `/docs`. Pay-cycle execution is even
 - **Provider-confirmed salary events** trigger the split engine automatically. The event and cycle key are stored in PostgreSQL so webhook retries do not run a cycle twice; in-process timer scheduling is avoided on sleeping or restarted web instances.
 
 The HePaid docs provided describe hosted checkout, but not dedicated salary accounts or bank payouts. Paystack handles those two flows; HePaid is an optional hosted-checkout collection path.
+
+See [DEMO_SCRIPT.md](DEMO_SCRIPT.md) for a 3–5 minute walkthrough of the deployed API and sandbox salary-splitting flow.
