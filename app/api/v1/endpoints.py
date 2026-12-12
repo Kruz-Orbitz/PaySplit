@@ -25,9 +25,10 @@ from app.schemas.split_rule import SplitRuleCreate, SplitRuleResponse
 from app.schemas.transaction import TransactionResponse
 from app.schemas.user import UserSignUp, UserSignIn
 from app.schemas.payments import CollectionAccountCreate, SalaryCheckoutCreate
-from app.services.split_engine import balance as ledger_balance, get_or_create_account, execute_cycle
+from app.services.split_engine import balance as ledger_balance, get_or_create_account
 from app.services.transaction_service import record_salary_credit
-from app.services.paystack_service import initiate_reserved_payout, settle_payout
+from app.services.paystack_service import settle_payout
+from app.tasks.scheduler import run_salary_cycle, dispatch_beneficiary_payouts
 from app.integrations import dojah, paystack, hepaid
 
 router = APIRouter()
@@ -253,33 +254,20 @@ def preview_split(salary_amount: Decimal, db: Session = Depends(get_db), user: d
 
 @router.post("/splits/execute")
 def execute_split(salary_reference: str, cycle_key: str = Header(alias="Idempotency-Key"), db: Session = Depends(get_db), user: dict = Depends(current_user)):
-    tx = db.query(Transaction).filter(Transaction.reference == salary_reference, Transaction.user_id == user["id"], Transaction.transaction_type == "salary_in", Transaction.status == "completed").first()
+    tx = db.query(Transaction).filter(Transaction.reference == salary_reference, Transaction.user_id == user["id"], Transaction.transaction_type == "salary_in", Transaction.status == "completed").with_for_update().first()
     if not tx: raise HTTPException(404, "Settled salary transaction not found")
-    rules = db.query(SplitRule).filter(SplitRule.user_id == user["id"], SplitRule.is_active.is_(True), SplitRule.beneficiary_id.isnot(None)).all()
-    if rules:
-        if tx.provider != "paystack":
-            raise HTTPException(409, "Bank payouts require salary funds collected through the Paystack balance; this provider has no confirmed payout adapter")
-        kyc = db.query(KYCProfile).filter(KYCProfile.user_id == user["id"], KYCProfile.status == "verified").first()
-        if not kyc or kyc.tier < 1:
-            raise HTTPException(403, "Verified KYC is required before beneficiary disbursement")
-        cap = Decimal("50000") if kyc.tier == 1 else Decimal("200000")
-        payout_total = sum(((r.amount if r.rule_type == "fixed" else Decimal(tx.amount)*r.amount/100).quantize(CENT, rounding=ROUND_HALF_UP) for r in rules), Decimal("0"))
-        if payout_total > cap: raise HTTPException(403, f"KYC tier {kyc.tier} limit is NGN {cap} per salary cycle")
     if not cycle_key or len(cycle_key) > 100: raise HTTPException(422, "Idempotency-Key is required and must be at most 100 characters")
-    safe_key = hashlib.sha256(f"{user['id']}:{cycle_key}".encode()).hexdigest()
+    existing_cycle = db.query(SalaryCycle).filter(
+        SalaryCycle.salary_transaction_id == tx.id
+    ).first()
     try:
-        cycle, rows = execute_cycle(db, user["id"], safe_key, tx)
-        db.add(AuditLog(user_id=user["id"], action="salary_split.executed", resource_type="salary_cycle", resource_id=str(cycle.id)))
+        cycle, rows = run_salary_cycle(db, user["id"], tx)
+        if not cycle:
+            raise ValueError("No salary cycle was created")
+        if not existing_cycle:
+            db.add(AuditLog(user_id=user["id"], action="salary_split.executed", resource_type="salary_cycle", resource_id=str(cycle.id)))
         db.commit()
-        allocations = []
-        for split_tx in rows:
-            status = split_tx.status
-            if split_tx.beneficiary_id and status == "pending" and settings.PAYSTACK_SECRET_KEY:
-                try:
-                    status = initiate_reserved_payout(db, split_tx.id)
-                except paystack.PaystackError:
-                    status = "initiating"
-            allocations.append({"reference": split_tx.reference, "amount": str(split_tx.amount), "status": status})
+        allocations = dispatch_beneficiary_payouts(db, rows)
         return {"cycle_id": cycle.id, "status": cycle.status, "allocations": allocations}
     except ValueError as exc:
         db.rollback(); raise HTTPException(409, str(exc))
@@ -356,10 +344,20 @@ def verify_salary_checkout(reference: str, db: Session = Depends(get_db), user: 
     try:
         record_salary_credit(db, user["id"], tx.reference, Decimal(tx.amount), tx.idempotency_key or tx.reference)
         db.add(AuditLog(user_id=user["id"], action="salary.checkout_verified", resource_type="transaction", resource_id=tx.reference))
+        cycle, split_rows = run_salary_cycle(db, user["id"], tx, only_if_rules=True)
+        if cycle:
+            db.add(AuditLog(user_id=user["id"], action="salary_split.automatically_executed", resource_type="salary_cycle", resource_id=str(cycle.id)))
         db.commit()
     except ValueError as exc:
         db.rollback(); raise HTTPException(409, str(exc))
-    return {"reference": tx.reference, "status": "completed", "credited": True}
+    response = {"reference": tx.reference, "status": "completed", "credited": True}
+    if cycle:
+        response["split_cycle"] = {
+            "id": cycle.id,
+            "status": cycle.status,
+            "allocations": dispatch_beneficiary_payouts(db, split_rows),
+        }
+    return response
 
 
 @router.post("/webhooks/hepaid")
@@ -472,12 +470,23 @@ async def hepaid_webhook(
                                  tx.idempotency_key or event_id)
             db.add(AuditLog(user_id=tx.user_id, action="salary.checkout_verified",
                             resource_type="transaction", resource_id=tx.reference))
+            cycle, split_rows = run_salary_cycle(db, tx.user_id, tx, only_if_rules=True)
+            if cycle:
+                db.add(AuditLog(user_id=tx.user_id, action="salary_split.automatically_executed",
+                                resource_type="salary_cycle", resource_id=str(cycle.id)))
         except ValueError as exc:
             db.rollback()
             raise HTTPException(409, str(exc))
         event.status = "processed"
         db.commit()
-        return {"ok": True, "status": "credited"}
+        response = {"ok": True, "status": "credited"}
+        if cycle:
+            response["split_cycle"] = {
+                "id": cycle.id,
+                "status": cycle.status,
+                "allocations": dispatch_beneficiary_payouts(db, split_rows),
+            }
+        return response
     if state in {"failed", "abandoned"}:
         tx.status = "failed"
         event.status = "processed"
@@ -671,10 +680,28 @@ async def paystack_webhook(request: Request, paystack_signature: str = Header(de
                              idempotency_key=hashlib.sha256(f"paystack:salary:{reference}".encode()).hexdigest())
             db.add(tx); db.flush()
             existing = tx
-        if existing.status != "completed":
-            record_salary_credit(db, account.user_id, existing.reference, Decimal(amount_kobo) / Decimal(100), event_id)
+        try:
+            if existing.status != "completed":
+                record_salary_credit(db, account.user_id, existing.reference, Decimal(amount_kobo) / Decimal(100), event_id)
+            previous_cycle = db.query(SalaryCycle.id).filter(
+                SalaryCycle.salary_transaction_id == existing.id
+            ).first()
+            cycle, split_rows = run_salary_cycle(db, account.user_id, existing, only_if_rules=True)
+        except ValueError as exc:
+            db.rollback()
+            raise HTTPException(409, str(exc))
+        if cycle and not previous_cycle:
+            db.add(AuditLog(user_id=account.user_id, action="salary_split.automatically_executed",
+                            resource_type="salary_cycle", resource_id=str(cycle.id)))
         event.status = "processed"; db.commit()
-        return {"ok": True, "status": "credited"}
+        response = {"ok": True, "status": "credited"}
+        if cycle:
+            response["split_cycle"] = {
+                "id": cycle.id,
+                "status": cycle.status,
+                "allocations": dispatch_beneficiary_payouts(db, split_rows),
+            }
+        return response
 
     if event_type in {"transfer.success", "transfer.failed"}:
         return _process_paystack_transfer_event(db, event, data, event_type)

@@ -15,7 +15,9 @@ from app.core.config import settings
 from app.db import base as models  # noqa: F401 - register all model tables
 from app.db.database import Base, get_db
 from app.main import app
-from app.models.ledger import LedgerAccount, LedgerEntry
+from app.models.ledger import LedgerAccount, LedgerEntry, SalaryCycle
+from app.models.wallet import Wallet
+from app.models.split_rule import SplitRule
 from app.models.transaction import Transaction
 from app.models.ledger import WebhookEvent
 
@@ -155,6 +157,86 @@ def test_verified_test_payment_credits_ledger_once(client, monkeypatch):
         assert Decimal(tx.amount) == Decimal("5000.00")
         assert db.query(LedgerEntry).filter_by(transaction_id=tx.id).count() == 2
         assert db.query(LedgerAccount).count() == 2
+
+
+def test_confirmed_salary_automatically_executes_active_wallet_rules_once(
+    client, monkeypatch
+):
+    test_client, test_session = client
+    with test_session() as db:
+        wallet = Wallet(
+            user_id="user-test-1",
+            name="Savings",
+            balance=Decimal("0.00"),
+            currency="NGN",
+        )
+        db.add(wallet)
+        db.flush()
+        db.add(
+            SplitRule(
+                user_id="user-test-1",
+                wallet_id=wallet.id,
+                rule_type="percentage",
+                amount=Decimal("10.00"),
+                is_active=True,
+            )
+        )
+        wallet_id = wallet.id
+        db.commit()
+
+    monkeypatch.setattr(
+        endpoints.hepaid,
+        "create_transaction",
+        lambda **kwargs: {
+            "id": "provider-auto-cycle-tx",
+            "mode": "Test",
+            "reference": kwargs["reference"],
+            "amount": kwargs["amount_kobo"],
+            "currency": "NGN",
+            "checkoutUrl": "https://checkout.example/auto-cycle-token",
+        },
+    )
+    checkout = test_client.post(
+        "/api/v1/salary/checkout",
+        headers={"Idempotency-Key": "auto-cycle-checkout"},
+        json={"amount": "5000.00", "customer_name": "Demo User"},
+    )
+    reference = checkout.json()["reference"]
+    monkeypatch.setattr(
+        endpoints.hepaid,
+        "verify_transaction",
+        lambda supplied_reference: {
+            "reference": supplied_reference,
+            "status": "Succeeded",
+            "mode": "Test",
+            "amount": 500000,
+            "amountPaid": 500000,
+            "amountRefunded": 0,
+            "currency": "NGN",
+        },
+    )
+
+    settled = test_client.post(f"/api/v1/salary/checkout/{reference}/verify")
+    assert settled.status_code == 200
+    result = settled.json()
+    assert result["credited"] is True
+    assert result["split_cycle"]["status"] == "completed"
+    assert result["split_cycle"]["allocations"][0]["amount"] == "500.00"
+
+    # The manual execute endpoint can safely retry the already-automatic cycle.
+    repeated = test_client.post(
+        f"/api/v1/splits/execute?salary_reference={reference}",
+        headers={"Idempotency-Key": "a-different-retry-key"},
+    )
+    assert repeated.status_code == 200
+    assert repeated.json()["cycle_id"] == result["split_cycle"]["id"]
+
+    with test_session() as db:
+        wallet = db.query(Wallet).filter_by(id=wallet_id).one()
+        assert Decimal(wallet.balance) == Decimal("500.00")
+        salary = db.query(Transaction).filter_by(reference=reference).one()
+        assert db.query(SalaryCycle).filter_by(salary_transaction_id=salary.id).count() == 1
+        assert db.query(Transaction).filter_by(transaction_type="split").count() == 1
 
 
 def test_signed_hepaid_webhook_credits_once_and_deduplicates(client, monkeypatch):

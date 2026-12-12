@@ -18,7 +18,7 @@ Supabase Auth handles registration, login, access-token checks, and password-res
 3. Create a Paystack test collection account with `/api/v1/collection-account`. This request needs name, phone, BVN, the user's account number and bank code, and explicit consent. These identity/bank fields are sent to Paystack over HTTPS for account validation and are not stored by PaySplit.
 4. Wait for Paystack assignment webhooks, then get the assigned account from `GET /api/v1/collection-account`. Send a sandbox bank transfer to the displayed test DVA using Paystack's demo bank app.
 5. Add savings wallets, beneficiaries, and fixed or percentage split rules. Preview with `/api/v1/splits/preview?salary_amount=600000`.
-6. Execute against a settled salary transaction with `/api/v1/splits/execute?salary_reference=<reference>` and an `Idempotency-Key`. Wallet splits post internally. Beneficiary splits are reserved and dispatched as Paystack test transfers; final status is recorded from a verified transfer webhook. If Paystack transfer OTP is enabled, disable it for the test integration or the payout will wait for approval.
+6. Before the next salary arrives, add savings wallets, beneficiaries, and fixed or percentage split rules. When a provider-confirmed salary credit is recorded, PaySplit automatically executes the active rules once. Wallet allocations post internally. Beneficiary allocations are reserved and dispatched as Paystack test transfers; final status is recorded from a verified transfer webhook. `POST /api/v1/splits/execute?salary_reference=<reference>` remains available as an idempotent retry/reconciliation action. If Paystack transfer OTP is enabled, disable it for the test integration or the payout will wait for approval.
 7. Show `/api/v1/balances`, `/api/v1/transactions`, `/api/v1/audit`, a transaction receipt, and `/api/v1/statements.csv`.
 
 ```bash
@@ -59,7 +59,7 @@ The MVP beneficiary limits are hard-coded at NGN 50,000 for tier 1 and NGN 200,0
 - KYC: Dojah session/status/webhook
 - Records: transactions, receipts, CSV statements, audit history
 
-OpenAPI is generated at `/openapi.json` and `/docs`. Salary-cycle scheduling is manual in this MVP. The included Render free-service template is for demos; free instances sleep after 15 minutes idle and can cold-start, so they cannot reliably run scheduled jobs ([Render free service limits](https://render.com/docs/free)).
+OpenAPI is generated at `/openapi.json` and `/docs`. Pay-cycle execution is event-driven: a verified provider salary credit triggers its configured split rules in the same database transaction, with a stable cycle key preventing duplicate splits on webhook retries. This avoids an in-process timer and works with a sleeping web service because the provider webhook or verification request is the trigger. The included Render free-service template is for demos; free instances sleep after 15 minutes idle and can cold-start, so the first webhook request may be delayed ([Render free service limits](https://render.com/docs/free)).
 
 ## Tool-choice writeup
 
@@ -68,6 +68,6 @@ OpenAPI is generated at `/openapi.json` and `/docs`. Salary-cycle scheduling is 
 - **PostgreSQL + SQLAlchemy** provide relational state, uniqueness constraints, and a double-entry audit ledger.
 - **Dojah EasyOnboard** provides hosted Nigerian BVN/NIN and liveness verification with signed result webhooks.
 - **Paystack test mode** provides test dedicated virtual accounts, inbound transfer events, transaction verification, and test transfers from the Paystack balance.
-- **External scheduling** is required for automatic salary cycles; an in-process APScheduler is unreliable on sleeping or restarted web instances.
+- **Provider-confirmed salary events** trigger the split engine automatically. The event and cycle key are stored in PostgreSQL so webhook retries do not run a cycle twice; in-process timer scheduling is avoided on sleeping or restarted web instances.
 
 The HePaid docs provided describe hosted checkout, but not dedicated salary accounts or bank payouts. Paystack handles those two flows; HePaid is an optional hosted-checkout collection path.

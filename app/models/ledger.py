@@ -15,13 +15,17 @@ class LedgerAccount(Base):
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     __table_args__ = (
         Index("uq_ledger_collection_account", "user_id", "currency", unique=True,
-              postgresql_where=(account_type == "collection")),
+              postgresql_where=(account_type == "collection"),
+              sqlite_where=(account_type == "collection")),
         Index("uq_ledger_clearing_account", "user_id", "currency", unique=True,
-              postgresql_where=(account_type == "clearing")),
+              postgresql_where=(account_type == "clearing"),
+              sqlite_where=(account_type == "clearing")),
         Index("uq_ledger_wallet_account", "user_id", "wallet_id", "currency", unique=True,
-              postgresql_where=(account_type == "wallet")),
+              postgresql_where=(account_type == "wallet"),
+              sqlite_where=(account_type == "wallet")),
         Index("uq_ledger_beneficiary_account", "user_id", "beneficiary_id", "currency", unique=True,
-              postgresql_where=(account_type == "beneficiary_payable")),
+              postgresql_where=(account_type == "beneficiary_payable"),
+              sqlite_where=(account_type == "beneficiary_payable")),
     )
 
 
