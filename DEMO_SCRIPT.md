@@ -1,56 +1,58 @@
-# PaySplit API demo (3–5 minutes)
+﻿# PaySplit API demo (3-5 minutes)
+
+## Purpose
+
+Use the existing sandbox records. Do not create another checkout or execute another split during the recording.
 
 ## Before recording
 
 - Open the deployed API docs: https://paysplit-0eec.onrender.com/docs
-- Confirm the Render service is Live and uses the latest `main` commit.
-- Use the HePaid test key and a test checkout only. Do not show `.env`, passwords, API keys, access tokens, or database connection strings on screen.
-- A wallet and active split rule already exist for the demo account. The rule allocates 10% of salary to that wallet.
+- Confirm the Render service is live.
+- Authorize Swagger before recording if needed, then close the authorization dialog. Never show access tokens, passwords, API keys, or .env.
+- The demo account already has verified Ninja sandbox KYC (tier 1), a savings wallet, an active 10% rule, and a completed 5000 NGN sandbox salary/split example.
 
 ## Recording outline
 
-### 0:00–0:30 — Introduce the API
+### 0:00-0:35 - Introduce the API
 
-Say: “PaySplit is a backend API for salary collection and rule-based salary allocation. Web and mobile clients use the same documented API.”
+Say: "PaySplit is a backend API for receiving salary and allocating it with user-defined rules. A separate web or mobile app can use these same documented routes."
 
-Show `/health` and `/docs`. Briefly point out authentication, wallets, split rules, salary checkout, verification, and transaction endpoints.
+Show https://paysplit-0eec.onrender.com/health and then /docs. Point out authentication, wallets, split rules, KYC, salary checkout, and transaction routes.
 
-### 0:30–1:10 — Authenticate and show the wallet
+### 0:35-1:15 - Show the account setup
 
-Use `POST /api/v1/auth/login` with the demo account. Keep the token response hidden. Authorize Swagger with the access token, then run:
+Run GET /api/v1/kyc/status, GET /api/v1/wallets, and GET /api/v1/split-rules.
 
-- `GET /api/v1/me`
-- `GET /api/v1/wallets`
-- `GET /api/v1/split-rules`
+Say: "This demo account is verified at tier 1. It has a savings wallet and a rule that allocates 10 percent of confirmed salary to that wallet."
 
-Say: “Protected routes require a Supabase access token. The wallet has a 10% savings rule.”
+### 1:15-2:00 - Preview the rule
 
-### 1:10–1:40 — Preview the allocation
+Run POST /api/v1/splits/preview with salary_amount=5000.
 
-Run `POST /api/v1/splits/preview` with `salary_amount=5000`.
+Show 500 NGN allocated and 4500 NGN unallocated.
 
-Show the 10% allocation of ₦500 and the remaining unallocated amount. Say: “The preview calculates the planned split without moving funds.”
+Say: "Preview only calculates the planned allocation. It does not move money."
 
-### 1:40–3:30 — Collect and verify a sandbox salary
+### 2:00-3:15 - Show the completed test records
 
-Run `POST /api/v1/salary/checkout` with an amount of `5000.00`, a demo customer name, and a fresh `Idempotency-Key`.
+Run GET /api/v1/transactions.
 
-Open the returned `checkoutUrl` in a new tab. Confirm the checkout says **Test**, complete it with a provider sandbox method, then return to Swagger. Run `POST /api/v1/salary/checkout/{reference}/verify` using the reference from the checkout response.
+Point out the completed salary_in record and the completed split record. Say: "These records are from a sandbox checkout and split that I completed earlier; I am not making another payment in this recording."
 
-Show `credited: true` and the completed `split_cycle` allocation for ₦500. Explain that the backend verifies the provider result before crediting the ledger and automatically applying the active rules.
+### 3:15-4:15 - Reconcile the balances
 
-### 3:30–4:15 — Confirm the money record
+Run GET /api/v1/balances.
 
-Run `GET /api/v1/wallets`, `GET /api/v1/balances`, and `GET /api/v1/transactions`.
+Show 4500 NGN in collection and 500 NGN in the wallet.
 
-Show the wallet balance increase and the salary/split transaction records. Say: “The balance change and transaction history make the allocation auditable.”
+Say: "The amounts reconcile: 4500 in collection plus 500 in savings equals the 5000 salary. The ledger and transaction history record the movement."
 
-### 4:15–4:30 — Close
+### 4:15-4:30 - Close
 
-Say: “The API is deployed on Render, the OpenAPI docs are public, and the project README explains setup, architecture, and tool choices.”
+Say: "The API is deployed on Render, its routes are documented in Swagger, and the README explains the architecture and tool choices."
 
 ## Recording safety
 
-- Hide or crop the Login response before recording; it contains access and refresh tokens.
-- Never show secret environment variables or real customer/bank details.
-- Only use a checkout page visibly marked **Test**. Do not initiate a real bank transfer or use a personal card.
+- Keep Swagger authorization details hidden throughout the recording.
+- Use only sandbox test records. Do not enter real identity or payment information.
+- Do not show environment variables, API keys, passwords, or database URLs.
