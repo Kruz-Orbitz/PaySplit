@@ -25,6 +25,7 @@ from app.schemas.split_rule import SplitRuleCreate, SplitRuleResponse
 from app.schemas.transaction import TransactionResponse
 from app.schemas.user import UserSignUp, UserSignIn
 from app.schemas.payments import CollectionAccountCreate, SalaryCheckoutCreate
+from app.schemas.kyc import NinjaVerifyRequest
 from app.services.split_engine import balance as ledger_balance, get_or_create_account
 from app.services.transaction_service import record_salary_credit
 from app.services.paystack_service import settle_payout
@@ -749,6 +750,40 @@ def kyc_status(db: Session = Depends(get_db), user: dict = Depends(current_user)
     profile = db.query(KYCProfile).filter(KYCProfile.user_id == user["id"]).first()
     if not profile: return {"status": "unverified", "tier": 0, "country": "NG"}
     return {"status": profile.status, "tier": profile.tier, "country": profile.country, "verified_at": profile.verified_at}
+
+
+@router.post("/kyc/verify")
+def verify_kyc(body: NinjaVerifyRequest, db: Session = Depends(get_db), user: dict = Depends(current_user)):
+    """Verify a Nigerian NIN/BVN in Ninja sandbox without persisting the submitted ID."""
+    reference = f"PS-{uuid4().hex}"
+    try:
+        result = ninja.verify_identity(
+            reference=reference,
+            id_type=body.id_type,
+            id_number=body.id_number,
+            first_name=body.first_name,
+            last_name=body.last_name,
+            date_of_birth=body.date_of_birth,
+        )
+    except ninja.NinjaError as exc:
+        code = 503 if "unreachable" in str(exc) or "unavailable" in str(exc) else 502
+        raise HTTPException(code, str(exc)) from exc
+    profile = db.query(KYCProfile).filter(KYCProfile.user_id == user["id"]).first()
+    if not profile:
+        profile = KYCProfile(user_id=user["id"], country="NG", provider="ninja")
+        db.add(profile)
+    profile.country = "NG"
+    profile.provider = "ninja"
+    profile.provider_reference = reference
+    recommendation = result["recommendation"]
+    profile.status = "verified" if result["verified"] else ("review" if recommendation == "review" else "failed")
+    profile.tier = 1 if result["verified"] else 0
+    profile.verified_at = datetime.now(timezone.utc) if result["verified"] else None
+    db.commit()
+    return {"status": profile.status, "tier": profile.tier,
+            "recommendation": recommendation, "score": result["score"],
+            "provider": "ninja", "reference": reference,
+            "note": "The submitted ID number was sent to Ninja over HTTPS and was not stored by PaySplit."}
 
 
 @router.post("/webhooks/dojah")
