@@ -2,11 +2,7 @@
 
 ## Demo
 
-[Live API](https://paysplit-0eec.onrender.com) · [Swagger docs](https://paysplit-0eec.onrender.com/docs) · [OpenAPI JSON](https://paysplit-0eec.onrender.com/openapi.json)
-
 [Watch the PaySplit demo](https://drive.google.com/file/d/18B1iOFiW7aQpxbGmDFz8b3Gh9btm2SX6/view?usp=sharing)
-
-[Read the demo script](DEMO_SCRIPT.md)
 
 FastAPI service for Supabase-authenticated users, KYC-gated Paystack test dedicated virtual accounts, optional HePaid test hosted checkout, provider-confirmed salary credits, wallet/beneficiary split rules, an auditable double-entry ledger, Paystack test transfers, receipts, statements, and audit history. NGN values are stored as decimal naira and converted to integer kobo at payment-provider boundaries.
 
