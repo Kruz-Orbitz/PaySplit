@@ -2,6 +2,8 @@
 
 ## Demo
 
+[Live API](https://paysplit-0eec.onrender.com) · [Swagger docs](https://paysplit-0eec.onrender.com/docs) · [OpenAPI JSON](https://paysplit-0eec.onrender.com/openapi.json)
+
 [Watch the PaySplit demo](https://drive.google.com/file/d/18B1iOFiW7aQpxbGmDFz8b3Gh9btm2SX6/view?usp=sharing)
 
 [Read the demo script](DEMO_SCRIPT.md)
