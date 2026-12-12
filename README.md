@@ -77,3 +77,5 @@ OpenAPI is generated at `/openapi.json` and `/docs`. Pay-cycle execution is even
 The HePaid docs provided describe hosted checkout, but not dedicated salary accounts or bank payouts. Paystack handles those two flows; HePaid is an optional hosted-checkout collection path.
 
 See [DEMO_SCRIPT.md](DEMO_SCRIPT.md) for a 3–5 minute walkthrough of the deployed API and sandbox salary-splitting flow.
+
+Demo video: [Watch the PaySplit demo](https://drive.google.com/file/d/18B1iOFiW7aQpxbGmDFz8b3Gh9btm2SX6/view?usp=sharing).
